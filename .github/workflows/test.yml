@@ -45,6 +45,15 @@
 #   listed as a REQUIRED status check in main's ruleset (a later admin settings
 #   toggle). The exact context string is "Unit tests".
 #
+# "DB integration tests" JOB
+#   Runs the tests gated on OPENBRAIN_TEST_DATABASE_URL (internal/db,
+#   cmd/openbrain-web) against a throwaway pgvector service with every sql/
+#   migration applied in order. Without it, CI skipped every test that talks to
+#   Postgres, including the storage guard that would catch a repeat of the
+#   2026-12 stale-HNSW-index outage. The image is pinned to pgvector 0.8.7, the
+#   first version known to enforce an index's recorded dimension (0.8.4 does
+#   not), so the outage replay tests reproduce the real failure.
+#
 # "Python tests" JOB (OB-079)
 #   Runs alongside "Unit tests", with no `needs:` between them: both start
 #   immediately and report independently. Guards against fixture-pipeline
@@ -129,6 +138,53 @@ jobs:
 
       - name: Unit tests (race detector)
         run: go test -race -count=1 ./...
+
+  # ---------------------------------------------------------------------------
+  # Postgres-backed tests against a migrated throwaway database (see header).
+  # ---------------------------------------------------------------------------
+  db-integration-tests:
+    name: DB integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: openbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci-only-password
+      PGDATABASE: openbrain_test
+      OPENBRAIN_TEST_DATABASE_URL: postgres://postgres:ci-only-password@localhost:5432/openbrain_test?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go (pinned 1.26.5)
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.5'
+          cache: false
+
+      # Apply every migration in filename order, stopping on the first error,
+      # exactly as a fresh install does.
+      - name: Apply migrations
+        run: |
+          for f in sql/[0-9]*.sql; do
+            echo "applying $f"
+            psql -v ON_ERROR_STOP=1 -q -f "$f"
+          done
+
+      - name: DB integration tests (race detector)
+        run: go test -race -count=1 ./internal/db/ ./cmd/openbrain-web/
 
   # ---------------------------------------------------------------------------
   # Python fixture-drift gate + pytest suite (OB-079). Runs independently of

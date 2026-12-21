@@ -9,8 +9,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/windingriverholdings/openbrain/internal/brain"
 	"github.com/windingriverholdings/openbrain/internal/config"
 	"github.com/windingriverholdings/openbrain/internal/db"
@@ -64,13 +62,9 @@ func main() {
 	// Validate embedding config for all subcommands except reembed
 	// (reembed IS the fix for a mismatch).
 	if os.Args[1] != "reembed" {
-		configDB := db.NewPgxEmbeddingConfigDB(pool)
-		if err := db.ValidateEmbeddingConfig(ctx, configDB, cfg.EmbeddingModel, cfg.EmbeddingDim); err != nil {
-			slog.Error("embedding config validation failed", "error", err)
-			os.Exit(1)
-		}
-		if err := db.ValidateEmbeddingStorage(ctx, pool, cfg.EmbeddingDim); err != nil {
-			slog.Error("embedding storage validation failed", "error", err)
+		if err := db.ValidateEmbedding(ctx, db.NewPgxEmbeddingConfigDB(pool), pool,
+			cfg.EmbeddingModel, cfg.EmbeddingDim); err != nil {
+			slog.Error("embedding validation failed", "error", err)
 			os.Exit(1)
 		}
 	}
@@ -87,7 +81,7 @@ func main() {
 	case "stats":
 		err = cmdStats(ctx, b)
 	case "reembed":
-		err = cmdReembed(ctx, pool, embedder, cfg)
+		err = cmdReembed(ctx, pool, embedder, cfg, os.Args[2:], os.Stdin, os.Stdout)
 	case "import":
 		err = fmt.Errorf("import not yet implemented — use MCP bulk_import tool")
 	default:
@@ -158,56 +152,6 @@ func cmdStats(ctx context.Context, b *brain.Brain) error {
 	return nil
 }
 
-func cmdReembed(ctx context.Context, pool *pgxpool.Pool, embedder embeddings.Embedder, cfg *config.Config) error {
-	all := len(os.Args) > 2 && os.Args[2] == "--all"
-	reembedDB := db.NewReembedDB(pool)
-	if all {
-		reembedDB = db.NewReembedAllDB(pool)
-		fmt.Println("Re-embedding every thought (--all)...")
-	} else {
-		fmt.Println("Re-embedding all thoughts with NULL embeddings...")
-		fmt.Println("NOTE: After migration 008, search may return degraded results until re-embedding completes.")
-	}
-	progressFn := func(processed, total int) {
-		fmt.Fprintf(os.Stderr, "\r  progress: %d/%d", processed, total)
-	}
-
-	result, err := db.ReembedAll(ctx, reembedDB, embedder, cfg.EmbeddingDim, progressFn)
-	if err != nil {
-		// Print partial results even on error (circuit breaker, context cancel).
-		if result != nil {
-			fmt.Fprintf(os.Stderr, "\n")
-			fmt.Printf("Re-embed aborted: %d total, %d succeeded, %d failed\n",
-				result.Total, result.Succeeded, result.Failed)
-			for _, e := range result.Errors {
-				fmt.Fprintf(os.Stderr, "  error: %s\n", e)
-			}
-		}
-		return fmt.Errorf("reembed: %w", err)
-	}
-
-	fmt.Fprintf(os.Stderr, "\n")
-	fmt.Printf("Re-embed complete: %d total, %d succeeded, %d failed\n",
-		result.Total, result.Succeeded, result.Failed)
-	for _, e := range result.Errors {
-		fmt.Fprintf(os.Stderr, "  error: %s\n", e)
-	}
-
-	// Only update embedding config if zero failures — mixed state is unsafe.
-	if result.Failed == 0 {
-		configDB := db.NewPgxEmbeddingConfigDB(pool)
-		if err := configDB.UpdateEmbeddingConfig(ctx, cfg.EmbeddingModel, cfg.EmbeddingDim); err != nil {
-			return fmt.Errorf("reembed succeeded but failed to update embedding config: %w", err)
-		}
-		fmt.Printf("Embedding config updated: model=%s, dim=%d\n", cfg.EmbeddingModel, cfg.EmbeddingDim)
-	} else {
-		fmt.Fprintf(os.Stderr, "Embedding config NOT updated due to %d failures — fix errors and re-run 'openbrain reembed'\n", result.Failed)
-	}
-
-	// Exit non-zero if any thoughts failed.
-	return db.CheckReembedResult(result)
-}
-
 func printUsage() {
 	fmt.Println(`OpenBrain CLI — personal knowledge base
 
@@ -218,6 +162,7 @@ Usage:
   openbrain stats              Show statistics
   openbrain reembed            Re-embed all thoughts with NULL embeddings
   openbrain reembed --all      Re-embed every thought, including ones already embedded
+                               (asks to confirm; add --yes to skip the prompt)
   openbrain import <file>      Import from JSON file
   openbrain <text>             Auto-classify and dispatch
   openbrain --version          Print the build version and exit`)

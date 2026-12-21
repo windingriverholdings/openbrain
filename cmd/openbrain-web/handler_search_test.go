@@ -60,7 +60,7 @@ func searchIntegrationPool(t *testing.T) *pgxpool.Pool {
 
 func searchTestConfig() *config.Config {
 	return &config.Config{
-		EmbeddingDim:            8,
+		EmbeddingDim:            768, // migration 011 pins the column to vector(768)
 		SearchTopK:              10,
 		SearchScoreThreshold:    0.0,
 		SearchFilteredThreshold: 0.0,

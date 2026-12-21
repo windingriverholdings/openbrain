@@ -48,13 +48,9 @@ func main() {
 	embedder := embeddings.NewOllamaEmbedder(cfg)
 
 	// Validate embedding config matches DB before serving.
-	configDB := db.NewPgxEmbeddingConfigDB(pool)
-	if err := db.ValidateEmbeddingConfig(ctx, configDB, cfg.EmbeddingModel, cfg.EmbeddingDim); err != nil {
-		slog.Error("embedding config validation failed", "error", err)
-		os.Exit(1)
-	}
-	if err := db.ValidateEmbeddingStorage(ctx, pool, cfg.EmbeddingDim); err != nil {
-		slog.Error("embedding storage validation failed", "error", err)
+	if err := db.ValidateEmbedding(ctx, db.NewPgxEmbeddingConfigDB(pool), pool,
+		cfg.EmbeddingModel, cfg.EmbeddingDim); err != nil {
+		slog.Error("embedding validation failed", "error", err)
 		os.Exit(1)
 	}
 

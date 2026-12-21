@@ -57,7 +57,7 @@ func (p *pgxEmbeddingConfigDB) UpdateEmbeddingConfig(ctx context.Context, model 
 
 // ValidateEmbeddingConfig compares the DB's recorded embedding model/dimension
 // against the values from the application config. Returns an error on mismatch,
-// directing the operator to run 'openbrain reembed'.
+// directing the operator to run 'openbrain reembed --all'.
 func ValidateEmbeddingConfig(ctx context.Context, db EmbeddingConfigDB, cfgModel string, cfgDim int) error {
 	dbModel, dbDim, err := db.GetEmbeddingConfig(ctx)
 	if err != nil {
@@ -65,7 +65,8 @@ func ValidateEmbeddingConfig(ctx context.Context, db EmbeddingConfigDB, cfgModel
 	}
 	if dbModel != cfgModel || dbDim != cfgDim {
 		return fmt.Errorf(
-			"embedding config mismatch: env says %s/%d but DB has %s/%d — run 'openbrain reembed' to update",
+			"embedding config mismatch: env says %s/%d but DB has %s/%d — run 'openbrain reembed --all' to rebuild "+
+				"every embedding (a dimension change also needs a migration to the embedding column first)",
 			cfgModel, cfgDim, dbModel, dbDim,
 		)
 	}

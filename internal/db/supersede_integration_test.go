@@ -12,9 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testEmbedding is a fixed synthetic vector. The embedding column is untyped
-// vector after migration 008, so any consistent dimension works.
-var testEmbedding = []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}
+// testEmbedding is a fixed synthetic vector. Migration 011 pins the embedding
+// column to vector(768), so test vectors must be 768-dim.
+var testEmbedding = func() []float32 {
+	v := make([]float32, 768)
+	for i := range v {
+		v[i] = float32(i%8+1) / 10
+	}
+	return v
+}()
 
 // integrationPool connects to the throwaway test database named by
 // OPENBRAIN_TEST_DATABASE_URL. When the variable is unset the whole test is
