@@ -1,0 +1,21 @@
+-- 011_pin_embedding_dim_768.sql
+-- OpenBrain: pin thoughts.embedding to vector(768) and rebuild its HNSW index.
+--
+-- 003 built thoughts_embedding_hnsw while the column was vector(384). 008
+-- changed the column to untyped vector but did not rebuild the index, whose
+-- on-disk metadata kept 384 dimensions. pgvector 0.8.7 enforces that on
+-- insert, so every 768-dim (nomic-embed-text) capture failed with
+-- "expected 384 dimensions, not 768" from about 2026-10-22.
+--
+-- Pinning the column to the active model's dimension makes Postgres rewrite
+-- the table and rebuild every index on it, so the HNSW index is rebuilt at
+-- 768. The ALTER fails (and changes nothing) if any stored embedding is not
+-- 768-dim; NULL embeddings are kept as NULL. No thought is dropped.
+--
+-- Swapping to a model with a different dimension now needs a migration like
+-- this one. The startup guard (db.ValidateEmbeddingStorage) refuses to start
+-- if the configured dimension cannot be stored.
+--
+-- Run as the table owner (postgres). Takes a brief ACCESS EXCLUSIVE lock.
+
+ALTER TABLE thoughts ALTER COLUMN embedding TYPE vector(768);

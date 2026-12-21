@@ -37,10 +37,10 @@ Folder watcher / ingest (PDF, DOCX, ──▶ internal/docparse ──▶  inter
                               Ollama                   PostgreSQL 16
                         nomic-embed-text                + pgvector
                         768 dims, local daemon          + pg_trgm
-                        (model swap is config-only)     HNSW cosine index
+                        (swap: see Database Schema)     HNSW cosine index
 ```
 
-All six binaries are Go, built from a single module. Interactive input (web chat, CLI free text) is routed by the `internal/intent` regex classifier; document ingestion (the folder watcher and the `ingest_document` path) instead runs through the `internal/docparse` structured pipeline and does not touch the classifier. Embeddings run through a local Ollama daemon, not an in-process library, so swapping models is a config change plus `openbrain reembed` (see [Database Schema](#database-schema)).
+All six binaries are Go, built from a single module. Interactive input (web chat, CLI free text) is routed by the `internal/intent` regex classifier; document ingestion (the folder watcher and the `ingest_document` path) instead runs through the `internal/docparse` structured pipeline and does not touch the classifier. Embeddings run through a local Ollama daemon, not an in-process library, so swapping models is a config change plus `openbrain reembed --all`, and a model with a different dimension also needs a migration (see [Database Schema](#database-schema)).
 
 ---
 
@@ -230,8 +230,12 @@ openbrain review
 # Stats
 openbrain stats
 
-# Re-embed all thoughts with NULL embeddings (after an embedding model swap)
+# Re-embed thoughts with NULL embeddings
 openbrain reembed
+
+# Re-embed every thought (after an embedding model swap); asks to confirm,
+# --yes skips the prompt
+openbrain reembed --all
 
 # Import from a JSON file
 openbrain import thoughts.json
@@ -340,7 +344,7 @@ CREATE TABLE thoughts (
     id            UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
     content       TEXT          NOT NULL,
     summary       TEXT,
-    embedding     vector,                          -- untyped: dimension is config, not schema
+    embedding     vector(768),                     -- pinned by migration 011; matches OPENBRAIN_EMBEDDING_DIM
     thought_type  thought_type  NOT NULL DEFAULT 'note',
     tags          TEXT[]        NOT NULL DEFAULT '{}',
     source        VARCHAR(100)  NOT NULL DEFAULT 'cli',
@@ -354,7 +358,7 @@ CREATE TABLE thoughts (
 );
 ```
 
-A singleton `embedding_config` table tracks the active model name and dimension (defaults to `nomic-embed-text` / 768) so every entry point can detect a config/DB mismatch at startup. Swapping embedding models is config-only: `ollama pull <new-model>`, update `.env`, then `openbrain reembed`. See `sql/` for the full, authoritative migration history (extensions, indexes, views, hybrid search, temporal facts).
+A singleton `embedding_config` table tracks the active model name and dimension (defaults to `nomic-embed-text` / 768) so every entry point can detect a config/DB mismatch at startup. Every binary also probes the table at startup with a rolled-back 768-dim insert, and refuses to start if storage would reject the configured dimension. To swap to a model with the same dimension: `ollama pull <new-model>`, update `.env`, then `openbrain reembed --all` (plain `reembed` refuses after a model change, since it would leave older vectors from the old model). A model with a different dimension also needs a migration that changes the `embedding` column type (see `sql/011_pin_embedding_dim_768.sql`), then `openbrain reembed --all`. See `sql/` for the full, authoritative migration history (extensions, indexes, views, hybrid search, temporal facts).
 
 ---
 

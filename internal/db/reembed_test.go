@@ -61,7 +61,7 @@ type mockUpdate struct {
 	VecLen int
 }
 
-func (m *mockReembedDB) FetchNullEmbeddings(ctx context.Context, limit, offset int) ([]reembedRow, error) {
+func (m *mockReembedDB) FetchThoughtsToEmbed(ctx context.Context, limit, offset int) ([]reembedRow, error) {
 	if m.fetchErr != nil {
 		return nil, m.fetchErr
 	}
@@ -432,4 +432,35 @@ func TestReembedAll_CircuitBreakerResetsOnSuccess(t *testing.T) {
 	}
 	assert.Equal(t, 5, result.Succeeded)
 	assert.Equal(t, 5, result.Failed)
+}
+
+// The breaker error must name the layer that failed and keep the last cause,
+// so a database rejection is not reported as "is Ollama running?".
+func TestReembedAll_CircuitBreakerNamesFailingLayer(t *testing.T) {
+	thoughts := make([]reembedRow, 10)
+	for i := range thoughts {
+		thoughts[i] = reembedRow{ID: fmt.Sprintf("id-%d", i), Content: "c"}
+	}
+
+	ollamaDown := errors.New("ollama down")
+	_, err := ReembedAll(context.Background(), &mockReembedDB{thoughts: thoughts},
+		&mockEmbedder{dim: 768, embedFunc: func(context.Context, string) ([]float32, error) {
+			return nil, ollamaDown
+		}}, 768, nil)
+	assert.ErrorContains(t, err, "is Ollama running?")
+	assert.ErrorIs(t, err, ollamaDown)
+
+	_, err = ReembedAll(context.Background(), &mockReembedDB{thoughts: thoughts},
+		&mockEmbedder{dim: 384}, 768, nil)
+	assert.ErrorContains(t, err, "OPENBRAIN_EMBEDDING_DIM")
+	assert.ErrorContains(t, err, "got 384, expected 768")
+	assert.NotContains(t, err.Error(), "Ollama running")
+
+	dbErr := errors.New("expected 384 dimensions, not 768")
+	_, err = ReembedAll(context.Background(),
+		&mockReembedDB{thoughts: thoughts, updateFn: func(string) error { return dbErr }},
+		&mockEmbedder{dim: 768}, 768, nil)
+	assert.ErrorContains(t, err, "database rejected the updates")
+	assert.ErrorIs(t, err, dbErr)
+	assert.NotContains(t, err.Error(), "Ollama running")
 }

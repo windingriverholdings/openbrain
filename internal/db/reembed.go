@@ -3,6 +3,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -37,22 +38,27 @@ type reembedRow struct {
 // ReembedDB abstracts the database operations needed by ReembedAll,
 // enabling unit testing without a real PostgreSQL connection.
 type ReembedDB interface {
-	FetchNullEmbeddings(ctx context.Context, limit, offset int) ([]reembedRow, error)
+	FetchThoughtsToEmbed(ctx context.Context, limit, offset int) ([]reembedRow, error)
 	UpdateEmbedding(ctx context.Context, id string, vec []float32) error
 }
 
 // pgxReembedDB implements ReembedDB using a pgxpool.Pool.
 type pgxReembedDB struct {
 	pool *pgxpool.Pool
+	// all selects every thought, not just those with a NULL embedding.
+	all bool
 }
 
-func (p *pgxReembedDB) FetchNullEmbeddings(ctx context.Context, limit, offset int) ([]reembedRow, error) {
-	rows, err := p.pool.Query(ctx,
-		`SELECT id::text, content FROM thoughts WHERE embedding IS NULL ORDER BY created_at ASC LIMIT $1 OFFSET $2`,
-		limit, offset,
-	)
+// FetchThoughtsToEmbed returns the next batch of thoughts to re-embed: those
+// with a NULL embedding, or every thought when built by NewReembedAllDB.
+func (p *pgxReembedDB) FetchThoughtsToEmbed(ctx context.Context, limit, offset int) ([]reembedRow, error) {
+	query := `SELECT id::text, content FROM thoughts WHERE embedding IS NULL ORDER BY created_at ASC, id LIMIT $1 OFFSET $2`
+	if p.all {
+		query = `SELECT id::text, content FROM thoughts ORDER BY created_at ASC, id LIMIT $1 OFFSET $2`
+	}
+	rows, err := p.pool.Query(ctx, query, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("fetch null embeddings: %w", err)
+		return nil, fmt.Errorf("fetch thoughts to embed: %w", err)
 	}
 	defer rows.Close()
 
@@ -83,9 +89,15 @@ func NewReembedDB(pool *pgxpool.Pool) ReembedDB {
 	return &pgxReembedDB{pool: pool}
 }
 
-// ReembedAll fetches all thoughts with NULL embeddings in batches and
-// re-embeds them using the provided embedder. It updates each row
-// individually and reports progress via the optional progressFn callback.
+// NewReembedAllDB wraps a pgxpool.Pool as a ReembedDB that re-embeds every
+// thought, including ones that already have an embedding.
+func NewReembedAllDB(pool *pgxpool.Pool) ReembedDB {
+	return &pgxReembedDB{pool: pool, all: true}
+}
+
+// ReembedAll fetches the thoughts its ReembedDB selects (NULL embeddings, or
+// every thought for NewReembedAllDB) in batches and re-embeds them using the
+// provided embedder. It updates each row individually and reports progress via the optional progressFn callback.
 //
 // The progressFn receives (processed, total) where processed is the number
 // of thoughts processed so far (both successes and failures) and total is
@@ -110,7 +122,7 @@ func ReembedAll(ctx context.Context, db ReembedDB, embedder embeddings.Embedder,
 	// No separate COUNT query — use len(thoughts) after fetch (TOCTOU fix).
 	var allThoughts []reembedRow
 	for offset := 0; ; offset += reembedBatchSize {
-		batch, err := db.FetchNullEmbeddings(ctx, reembedBatchSize, offset)
+		batch, err := db.FetchThoughtsToEmbed(ctx, reembedBatchSize, offset)
 		if err != nil {
 			return nil, fmt.Errorf("reembed: %w", err)
 		}
@@ -142,7 +154,7 @@ func ReembedAll(ctx context.Context, db ReembedDB, embedder embeddings.Embedder,
 			consecutiveFailures++
 
 			if consecutiveFailures >= CircuitBreakerThreshold {
-				return result, fmt.Errorf("reembed: circuit breaker tripped after %d consecutive failures — is Ollama running?", consecutiveFailures)
+				return result, tripBreaker(consecutiveFailures, "is Ollama running?", err)
 			}
 			if progressFn != nil {
 				progressFn(i+1, result.Total)
@@ -159,7 +171,8 @@ func ReembedAll(ctx context.Context, db ReembedDB, embedder embeddings.Embedder,
 			consecutiveFailures++
 
 			if consecutiveFailures >= CircuitBreakerThreshold {
-				return result, fmt.Errorf("reembed: circuit breaker tripped after %d consecutive failures — is Ollama running?", consecutiveFailures)
+				return result, tripBreaker(consecutiveFailures,
+					"does the embedding model match OPENBRAIN_EMBEDDING_DIM?", errors.New(errMsg))
 			}
 			if progressFn != nil {
 				progressFn(i+1, result.Total)
@@ -176,7 +189,8 @@ func ReembedAll(ctx context.Context, db ReembedDB, embedder embeddings.Embedder,
 			consecutiveFailures++
 
 			if consecutiveFailures >= CircuitBreakerThreshold {
-				return result, fmt.Errorf("reembed: circuit breaker tripped after %d consecutive failures — is Ollama running?", consecutiveFailures)
+				return result, tripBreaker(consecutiveFailures,
+					"the database rejected the updates; check the embedding column and its indexes", err)
 			}
 			if progressFn != nil {
 				progressFn(i+1, result.Total)
@@ -193,6 +207,14 @@ func ReembedAll(ctx context.Context, db ReembedDB, embedder embeddings.Embedder,
 	}
 
 	return result, nil
+}
+
+// tripBreaker builds the circuit-breaker error: the hint names the layer that
+// failed (Ollama, model dimension or database), and the last error is wrapped
+// so the real cause is not lost behind a generic message.
+func tripBreaker(n int, hint string, last error) error {
+	return fmt.Errorf("reembed: circuit breaker tripped after %d consecutive failures (%s): last error: %w",
+		n, hint, last)
 }
 
 // CheckReembedResult inspects a ReembedResult and returns an error if any
