@@ -53,6 +53,10 @@ func main() {
 		slog.Error("embedding config validation failed", "error", err)
 		os.Exit(1)
 	}
+	if err := db.ValidateEmbeddingStorage(ctx, pool, cfg.EmbeddingDim); err != nil {
+		slog.Error("embedding storage validation failed", "error", err)
+		os.Exit(1)
+	}
 
 	b := brain.New(pool, embedder, cfg)
 

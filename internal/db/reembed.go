@@ -44,13 +44,18 @@ type ReembedDB interface {
 // pgxReembedDB implements ReembedDB using a pgxpool.Pool.
 type pgxReembedDB struct {
 	pool *pgxpool.Pool
+	// all selects every thought, not just those with a NULL embedding.
+	all bool
 }
 
+// FetchNullEmbeddings returns the next batch of thoughts to re-embed: those
+// with a NULL embedding, or every thought when built by NewReembedAllDB.
 func (p *pgxReembedDB) FetchNullEmbeddings(ctx context.Context, limit, offset int) ([]reembedRow, error) {
-	rows, err := p.pool.Query(ctx,
-		`SELECT id::text, content FROM thoughts WHERE embedding IS NULL ORDER BY created_at ASC LIMIT $1 OFFSET $2`,
-		limit, offset,
-	)
+	query := `SELECT id::text, content FROM thoughts WHERE embedding IS NULL ORDER BY created_at ASC, id LIMIT $1 OFFSET $2`
+	if p.all {
+		query = `SELECT id::text, content FROM thoughts ORDER BY created_at ASC, id LIMIT $1 OFFSET $2`
+	}
+	rows, err := p.pool.Query(ctx, query, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("fetch null embeddings: %w", err)
 	}
@@ -81,6 +86,12 @@ func (p *pgxReembedDB) UpdateEmbedding(ctx context.Context, id string, vec []flo
 // NewReembedDB wraps a pgxpool.Pool as a ReembedDB.
 func NewReembedDB(pool *pgxpool.Pool) ReembedDB {
 	return &pgxReembedDB{pool: pool}
+}
+
+// NewReembedAllDB wraps a pgxpool.Pool as a ReembedDB that re-embeds every
+// thought, including ones that already have an embedding.
+func NewReembedAllDB(pool *pgxpool.Pool) ReembedDB {
+	return &pgxReembedDB{pool: pool, all: true}
 }
 
 // ReembedAll fetches all thoughts with NULL embeddings in batches and

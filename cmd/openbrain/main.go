@@ -69,6 +69,10 @@ func main() {
 			slog.Error("embedding config validation failed", "error", err)
 			os.Exit(1)
 		}
+		if err := db.ValidateEmbeddingStorage(ctx, pool, cfg.EmbeddingDim); err != nil {
+			slog.Error("embedding storage validation failed", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	b := brain.New(pool, embedder, cfg)
@@ -155,13 +159,19 @@ func cmdStats(ctx context.Context, b *brain.Brain) error {
 }
 
 func cmdReembed(ctx context.Context, pool *pgxpool.Pool, embedder embeddings.Embedder, cfg *config.Config) error {
-	fmt.Println("Re-embedding all thoughts with NULL embeddings...")
-	fmt.Println("NOTE: After migration 008, search may return degraded results until re-embedding completes.")
+	all := len(os.Args) > 2 && os.Args[2] == "--all"
+	reembedDB := db.NewReembedDB(pool)
+	if all {
+		reembedDB = db.NewReembedAllDB(pool)
+		fmt.Println("Re-embedding every thought (--all)...")
+	} else {
+		fmt.Println("Re-embedding all thoughts with NULL embeddings...")
+		fmt.Println("NOTE: After migration 008, search may return degraded results until re-embedding completes.")
+	}
 	progressFn := func(processed, total int) {
 		fmt.Fprintf(os.Stderr, "\r  progress: %d/%d", processed, total)
 	}
 
-	reembedDB := db.NewReembedDB(pool)
 	result, err := db.ReembedAll(ctx, reembedDB, embedder, cfg.EmbeddingDim, progressFn)
 	if err != nil {
 		// Print partial results even on error (circuit breaker, context cancel).
@@ -207,6 +217,7 @@ Usage:
   openbrain review             Weekly review
   openbrain stats              Show statistics
   openbrain reembed            Re-embed all thoughts with NULL embeddings
+  openbrain reembed --all      Re-embed every thought, including ones already embedded
   openbrain import <file>      Import from JSON file
   openbrain <text>             Auto-classify and dispatch
   openbrain --version          Print the build version and exit`)
